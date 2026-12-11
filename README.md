@@ -285,6 +285,12 @@ python examples/mocap_to_isaaclab.py --mode replay --recording data/recordings/s
 python examples/mocap_to_isaaclab.py --mode bvh --bvh_file data/test_V3.bvh --preset movinman_v4 --view_mode mesh_skeleton
 ```
 
+For an older Studio V3 actor with finger streaming disabled, add `--v3_studio_fingers` to fill missing finger joints with the `MOVINman_V3_Puppet` rest rotations. The default V3 fallback is identity. This option works in live, replay and BVH modes whenever the preset resolves to V3. Each received finger rotation, including identity, takes precedence. The mesh and skeleton use the same pose.
+
+```bash
+python examples/mocap_to_isaaclab.py --mode live --preset movinman_v3 --v3_studio_fingers --view_mode mesh_skeleton
+```
+
 With `--no_fit`, a live V4 character displays its Studio rest pose while waiting for the first frame. The V4 skeleton and mesh use the full local rotation from each frame. When finger joints are omitted, both use the V4 Studio actor's rest rotations for those joints. The mesh bind pose and the actor rest pose are distinct. In Isaac Sim 5.1 each imported three-axis joint takes a rotation vector in Z-up coordinates. In the SDK's V4 MJCF, MuJoCo represents that same rotation with three sequential hinge angles.
 
 All three presets support `--view_mode mesh` and `mesh_skeleton`. The plugin loads each preset's MJCF and mesh NPZ from its SDK submodule. For V4 these are `movinman_v4_skeleton.xml` and `movinman_v4_mesh.npz`. Use `--mesh_npz` to override the mesh with one that matches the selected preset's bone order and bind frames. The following FBX and generation commands apply to the V3 reference assets.
@@ -317,6 +323,7 @@ The generator mirrors geom and actuator styling from the SDK's packaged legacy `
 |--------|--------|-------------|
 | `--mode` | `live`, `bvh`, `replay` | Input source |
 | `--preset` | `auto`, `movinman`, `movinman_v3`, `movinman_v4` | Default `auto` selects V3 for the shared V3/V4 layout |
+| `--v3_studio_fingers` | flag, off by default | Use Studio V3 rest rotations for missing V3 finger joints |
 | `--port` | int (default: 11235) | UDP port for live mocap |
 | `--bvh_file` | `<path>` | BVH file for playback mode |
 | `--bvh_scale` | float | Factor converting BVH positions to meters, for the character, mesh and robot alike (auto-detected: `0.01` for centimeter files, else `1`) |

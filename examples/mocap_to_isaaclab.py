@@ -111,6 +111,9 @@ parser.add_argument("--print_joints", action="store_true",
 parser.add_argument("--preset", type=str, default="auto",
                     choices=["auto", "movinman", "movinman_v3", "movinman_v4"],
                     help="Auto selects V3 for the shared V3/V4 layout. Select V4 explicitly.")
+parser.add_argument("--v3_studio_fingers", action="store_true",
+                    help="Use the Studio V3 Puppet rest pose for missing V3 finger joints "
+                         "(default: identity). Applies when the selected or detected preset is V3.")
 parser.add_argument("--max_frames", type=int, default=None,
                     help="Exit the main loop cleanly after N frames (for headless testing)")
 parser.add_argument(
@@ -203,6 +206,7 @@ from movin_sdk_python.utils.skeleton_presets import (
     get_preset,
     detect_preset_from_bone_names,
     MOVINMAN_PRESET,
+    MOVINMAN_V4_PRESET,
 )
 # BVH support is owned by the plugin (removed from the SDK in a8c012a)
 from bvh_utils import (
@@ -1088,10 +1092,13 @@ def main():
     last_root_pos = np.array([0.0, 0.0, preset.default_hips_height])
     last_root_quat = np.array([1.0, 0.0, 0.0, 0.0])
     last_dof_values = np.zeros(num_dofs)
-    rest_quats = actor_rest_quats(preset) if not skip_movin_character else None
-    fallback_height = preset.default_hips_height if rest_quats is not None else DEFAULT_HIPS_HEIGHT
-    # Show the V4 Studio rest pose while waiting for the first packet.
-    local_quats_yup = rest_quats
+    rest_quats = None
+    if not skip_movin_character:
+        rest_quats = actor_rest_quats(preset, v3_studio_fingers=args.v3_studio_fingers)
+    # V4 also displays its rest pose before the first packet.
+    show_rest_before_input = preset == MOVINMAN_V4_PRESET and not skip_movin_character
+    fallback_height = preset.default_hips_height if show_rest_before_input else DEFAULT_HIPS_HEIGHT
+    local_quats_yup = rest_quats if show_rest_before_input else None
     root_pos_yup = np.array([0.0, fallback_height, 0.0])
     last_robot_root_pos = np.array([0.0, 0.0, 0.8])
     last_frame_bones = None
@@ -1193,7 +1200,7 @@ def main():
                 )
 
             # ---- Write state to articulation ----
-            if articulation is not None and (has_first_frame or rest_quats is not None):
+            if articulation is not None and (has_first_frame or show_rest_before_input):
                 if dof_reordered is not None:
                     dof_reordered[:] = 0.0
                     dof_reordered[reorder_map] = last_dof_values

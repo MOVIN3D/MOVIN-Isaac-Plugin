@@ -51,6 +51,35 @@ class CharacterPoseTests(unittest.TestCase):
             simulated = Rotation.from_rotvec(dofs.reshape(-1, 3)[i - 1])
             self.assertLess((simulated.inv() * expected).magnitude(), 1e-6, name)
 
+    def test_v3_studio_fingers_only_fills_missing_joints(self):
+        preset = get_preset("movinman_v3")
+        rest = actor_rest_quats(preset, v3_studio_fingers=True)
+        names = ["Hips", "RightHandThumb1", "LeftHandIndex1"]
+        quats = np.array([[1., 0., 0., 0.], [1., 0., 0., 0.], [0.5, 0.5, 0.5, 0.5]])
+        positions = np.zeros((len(names), 3))
+        bones = [
+            dict(bone_name=name, bone_index=i, parent_index=-1 if i == 0 else 0,
+                 p=pos, q=q * [1, 1, -1, -1])
+            for i, (name, pos, q) in enumerate(zip(names, positions, quats))
+        ]
+        live, _ = extract_movin_local_quats_yup(bones, preset.body_names, rest_quats=rest)
+        bvh, _ = extract_bvh_local_quats_yup(
+            quats, positions, names, preset.body_names, rest_quats=rest
+        )
+        np.testing.assert_allclose(live, bvh)
+        for name, received in zip(names, quats):
+            np.testing.assert_allclose(live[preset.body_names.index(name)], received)
+        for name, angle in [("LeftHandThumb1", -60.4), ("LeftHandThumb2", 20.5),
+                            ("RightHandThumb2", -20.4), ("RightHandPinky1", -35.0),
+                            ("RightHandThumb3", 0.0), ("RightArm", 0.0)]:
+            expected = Rotation.from_euler("y", angle, degrees=True).as_quat(scalar_first=True)
+            np.testing.assert_allclose(live[preset.body_names.index(name)], expected, atol=1e-12)
+
+    def test_v3_finger_option_leaves_other_presets_unchanged(self):
+        self.assertIsNone(actor_rest_quats(get_preset("movinman"), v3_studio_fingers=True))
+        v4 = get_preset("movinman_v4")
+        np.testing.assert_array_equal(actor_rest_quats(v4, v3_studio_fingers=True), actor_rest_quats(v4))
+
     def test_older_presets_keep_stream_pose_and_identity_fallback(self):
         bones = [dict(bone_index=0, parent_index=-1, bone_name="Hips",
                       p=[1, 2, 3], q=[0.5, 0.5, -0.5, 0.5])]

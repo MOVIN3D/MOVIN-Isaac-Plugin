@@ -8,11 +8,30 @@ from movin_sdk_python.utils.isaac_lab_utils import (
     yup_to_zup_quat,
     yup_to_zup_vec,
 )
-from movin_sdk_python.utils.skeleton_presets import MOVINMAN_V4_PRESET
+from movin_sdk_python.utils.skeleton_presets import MOVINMAN_V3_PRESET, MOVINMAN_V4_PRESET
 
 
-def actor_rest_quats(preset):
-    """RH Y-up rotations for omitted bones. Legacy and V3 default to identity."""
+# MOVIN Studio 2eb2e726e, MOVINman_V3_Puppet.prefab, source Actor.Bones.
+# These joints rotate about local Y in the SDK's right-handed Y-up frame.
+# The two second thumb joints have slightly different rest angles.
+_V3_FINGER_REST_Y_DEGREES = {
+    "RightHandThumb1": 60.4, "RightHandThumb2": -20.4,
+    "RightHandIndex1": 5.0, "RightHandMiddle1": -10.0,
+    "RightHandRing1": -15.0, "RightHandPinky1": -35.0,
+    "LeftHandThumb1": -60.4, "LeftHandThumb2": 20.5,
+    "LeftHandIndex1": -5.0, "LeftHandMiddle1": 10.0,
+    "LeftHandRing1": 15.0, "LeftHandPinky1": 35.0,
+}
+
+
+def actor_rest_quats(preset, *, v3_studio_fingers=False):
+    """RH Y-up local wxyz rotations for missing joints, or None for identity."""
+    if preset == MOVINMAN_V3_PRESET and v3_studio_fingers:
+        rest = np.tile([1.0, 0.0, 0.0, 0.0], (len(preset.body_names), 1))
+        for name, degrees in _V3_FINGER_REST_Y_DEGREES.items():
+            half_angle = np.deg2rad(degrees) / 2
+            rest[preset.body_names.index(name)] = [np.cos(half_angle), 0, np.sin(half_angle), 0]
+        return rest
     if preset != MOVINMAN_V4_PRESET:
         return None
     with np.load(preset.mesh_npz_path, allow_pickle=False) as asset:
