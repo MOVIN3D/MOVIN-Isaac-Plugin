@@ -66,7 +66,7 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--fbx", required=True, help="Skinned character FBX")
     p.add_argument("--out", required=True, help="Output .npz path")
-    p.add_argument("--preset", default="movinman_v3",
+    p.add_argument("--preset", choices=("movinman", "movinman_v3"), default="movinman_v3",
                    help="Skeleton preset whose body order the NPZ follows (default: movinman_v3)")
     p.add_argument("--rest-rotation-tolerance-deg", type=float, default=0.5,
                    help="Max allowed local rest rotation of any bone (default: 0.5)")

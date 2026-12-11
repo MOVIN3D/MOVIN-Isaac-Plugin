@@ -54,7 +54,7 @@ installs it from there. Do not also install a separate MOVIN-SDK-Python checkout
 environment: two installations of the `movin_sdk_python` package shadow each other, and the plugin
 can end up importing the other one.
 
-If you already cloned without `--recurse-submodules`:
+After pulling a plugin update, or after cloning without `--recurse-submodules`, sync the SDK revision pinned by the plugin:
 
 ```bash
 git submodule update --init --recursive
@@ -78,6 +78,7 @@ MOVIN-Isaac-Plugin/
   examples/
     mocap_to_isaaclab.py         # MOVIN -> Isaac Lab visualization
     bvh_utils.py                 # BVH loader + BVH->Isaac/retarget conversion (plugin-owned)
+    character_pose.py            # Studio rest rotations and PhysX spherical-joint coordinates
     skeleton_assets.py           # Skeleton MJCF selection (reference / actor-fitted) + USD cache layout
     robot_pose.py                # Retargeted robot root pose in Isaac (forward mode, side-by-side offset)
   scripts/
@@ -91,6 +92,7 @@ MOVIN-Isaac-Plugin/
     test_mesh_assets.py          # Checks the SDK's V3 mesh NPZ against the LBS path, the T-pose and
                                  # (when Blender is available) the extractor
     test_fake_studio_stream.py   # Checks the fake MOVIN Studio stream against the BVH path
+    test_character_pose.py       # Checks PhysX rotations and missing-finger poses for OSC and BVH
     test_fitting.py              # Checks body-proportion fitting, BVH sizing and the USD cache layout
     test_robot_pose.py           # Checks that the robot follows the character's forward mode
     test_bvh_units.py            # Checks that a centimeter BVH plays like the same clip in meters
@@ -138,7 +140,7 @@ The receiver answers MOVIN Studio's OSC status probe, so Studio's Streaming pane
 The skeleton MJCF and the mesh ship with MOVIN-SDK-Python in the reference character's proportions. MOVIN Studio calibrates every actor and streams that actor's bone offsets, so by default the example fits both assets to the actor before building the scene:
 
 - **Skeleton**: the SDK's MJCF is fitted with `fit_skeleton_mjcf()` (body offsets from the actor, root height adjusted so the T-pose stands on the ground, capsules resized) and converted to USD.
-- **Mesh**: the SDK's mesh is fitted with `MOVINMeshModel.fit_to_bones()`; in live and replay mode it is posed with `pose_from_bones()`, which refits whenever the streamed offsets change.
+- **Mesh**: the plugin calls `MOVINMeshModel.fit_to_bones()` at startup and on changes to the streamed bone offsets. V4 uses Studio's cage fit. Both the mesh and articulation use the same local rotations.
 
 The proportions come from:
 
@@ -268,22 +270,24 @@ The robot MJCFs ship with MOVIN-SDK-Python. The example converts each to USD on 
 
 ## Skeleton Presets
 
-Two MOVINMan skeleton layouts are supported:
+| Preset | Character | Selection with `--preset auto` |
+|--------|-----------|--------------------------------|
+| `movinman` | Legacy, 51 bodies | Legacy layout |
+| `movinman_v3` | MOVINMan V3, 54 bodies | Shared V3/V4 layout |
+| `movinman_v4` | MOVINMan V4, 54 bodies, V4 mesh and bind pose | Select explicitly |
 
-- `movinman` -- legacy skeleton (51 bodies)
-- `movinman_v3` -- MOVINManV3 skeleton (54 joints), adding `Spine2`, `Spine3`, and `Neck1` to the spine/neck chain, with a full finger set
+V3 and V4 share joint names and hierarchy. Auto detection reads the BVH joint names or the first live or recorded OSC frame and selects V3 for this layout. Pass `--preset movinman_v4` for V4 in **live, replay and BVH** modes. Recordings contain OSC messages, so pass the preset again for replay.
 
-By default (`--preset auto`) the preset is detected automatically, per mode:
+```bash
+python examples/mocap_to_isaaclab.py --mode live --preset movinman_v4 --view_mode mesh_skeleton
+python examples/mocap_to_isaaclab.py --mode replay --recording data/recordings/session.pkl --preset movinman_v4
+# Use a BVH with the shared 54-body layout to drive the V4 character
+python examples/mocap_to_isaaclab.py --mode bvh --bvh_file data/test_V3.bvh --preset movinman_v4 --view_mode mesh_skeleton
+```
 
-- **bvh**: detected from the joint names in the BVH file
-- **replay**: detected by peeking at the recording's first frame
-- **live**: waits for the first mocap frame before starting (it waits for it anyway while [fitting](#body-proportion-fitting) is on; pass `--preset movinman` or `--preset movinman_v3` together with `--no_fit` to skip the wait)
+With `--no_fit`, a live V4 character displays its Studio rest pose while waiting for the first frame. The V4 skeleton and mesh use the full local rotation from each frame. When finger joints are omitted, both use the V4 Studio actor's rest rotations for those joints. The mesh bind pose and the actor rest pose are distinct. In Isaac Sim 5.1 each imported three-axis joint takes a rotation vector in Z-up coordinates. In the SDK's V4 MJCF, MuJoCo represents that same rotation with three sequential hinge angles.
 
-Pass `--preset movinman` or `--preset movinman_v3` to force a specific preset instead of auto-detecting.
-
-The skeleton MJCF and mesh of each preset are the assets packaged with MOVIN-SDK-Python (`movin_sdk_python/movin_sdk_python/assets/`, resolved through `SkeletonPreset.mjcf_path` and `mesh_npz_path`). This repo keeps their sources (`data/`) and generators (`scripts/`): after regenerating an asset, replace the file in MOVIN-SDK-Python's `movin_sdk_python/assets/` and update the submodule. The tests check that the packaged V3 MJCF is the generator's output and, when Blender is available, that the packaged V3 mesh is the extractor's output.
-
-Mesh overlay (`--view_mode mesh` / `mesh_skeleton`) is available for both presets: `movinman` uses the SDK's `movinman_mesh.npz` and `movinman_v3` its `movinman_v3_mesh.npz`. Pass `--mesh_npz` to use another asset with the preset's bone layout (it is fitted like the packaged one). A preset without a mesh asset prints a warning and falls back to skeleton-only rendering.
+All three presets support `--view_mode mesh` and `mesh_skeleton`. The plugin loads each preset's MJCF and mesh NPZ from its SDK submodule. For V4 these are `movinman_v4_skeleton.xml` and `movinman_v4_mesh.npz`. Use `--mesh_npz` to override the mesh with one that matches the selected preset's bone order and bind frames. The following FBX and generation commands apply to the V3 reference assets.
 
 The SDK's `movinman_v3_mesh.npz` is extracted from the skinned mesh of `data/MOVINman_V3_local_rotation_identity.fbx` (44,402 vertices, 4 influences per vertex) with Blender's bundled FBX importer; the script checks that every joint's rest rotation is identity, which is what makes the NPZ's translation-only bind frames valid:
 
@@ -295,9 +299,9 @@ blender -b --python scripts/extract_movinman_mesh.py -- \
 
 `tests/test_mesh_assets.py` runs this extraction when a `blender` executable is found (`$BLENDER` or on `PATH`) and checks that its output equals the packaged NPZ; without Blender that test is skipped.
 
-Robot retargeting works with both presets; with `movinman_v3` the G1 torso is automatically mapped to `Spine3` via a V3-specific IK config.
+Robot retargeting works with all three presets. V3 and V4 share the G1 mapping that uses `Spine3` for the torso.
 
-The SDK's `movinman_v3_skeleton.xml` is generated from `data/MOVINman_V3_local_rotation_identity_tpose.bvh`, the rest pose of `data/MOVINman_V3_local_rotation_identity.fbx` (a MOVINManV3 rig whose bind pose has identity local rotations on every joint). Each `OFFSET` equals the FBX `Lcl Translation`, i.e. the joint's translation in its parent's frame -- the same `p` MOVIN Studio streams and the same `OFFSET` found in its BVH exports. Because the MJCF bodies sit in those frames, the streamed and BVH local rotations drive the hinges directly and no rest-pose removal is applied: streams from the earlier MOVINManV3 rig carry non-identity rest quaternions on the finger bones (`Thumb1` about 60 degrees) and removing them would straighten the fingers, while the identity-local rig streams identity rest quaternions, where removal is a no-op. The body order follows the BVH and the live stream (fingers Thumb, Index, Middle, Ring, Pinky within each hand); the FBX itself lists fingers alphabetically, which nothing at runtime depends on. Regenerate the MJCF with:
+The SDK's `movinman_v3_skeleton.xml` is generated from `data/MOVINman_V3_local_rotation_identity_tpose.bvh`, the rest pose of `data/MOVINman_V3_local_rotation_identity.fbx` (a MOVINManV3 rig whose bind pose has identity local rotations on every joint). Each `OFFSET` equals the FBX `Lcl Translation`, i.e. the joint's translation in its parent's frame -- the same `p` MOVIN Studio streams and the same `OFFSET` found in its BVH exports. Because the MJCF bodies sit in those frames, Isaac applies the full streamed or BVH local rotation to each joint: streams from the earlier MOVINManV3 rig carry non-identity rest quaternions on the finger bones (`Thumb1` about 60 degrees) and removing them would straighten the fingers, while the identity-local rig streams identity rest quaternions, where removal is a no-op. The body order follows the BVH and the live stream (fingers Thumb, Index, Middle, Ring, Pinky within each hand); the FBX itself lists fingers alphabetically, which nothing at runtime depends on. Regenerate the MJCF with:
 
 ```bash
 python scripts/generate_skeleton_mjcf.py \
@@ -312,7 +316,7 @@ The generator mirrors geom and actuator styling from the SDK's packaged legacy `
 | Option | Values | Description |
 |--------|--------|-------------|
 | `--mode` | `live`, `bvh`, `replay` | Input source |
-| `--preset` | `auto`, `movinman`, `movinman_v3` | Skeleton preset (default: `auto`, detected from the data source) |
+| `--preset` | `auto`, `movinman`, `movinman_v3`, `movinman_v4` | Default `auto` selects V3 for the shared V3/V4 layout |
 | `--port` | int (default: 11235) | UDP port for live mocap |
 | `--bvh_file` | `<path>` | BVH file for playback mode |
 | `--bvh_scale` | float | Factor converting BVH positions to meters, for the character, mesh and robot alike (auto-detected: `0.01` for centimeter files, else `1`) |
@@ -368,7 +372,7 @@ retargeter input).
 
 ### End-to-end
 
-`scripts/run_e2e.sh` runs the full pipeline in Isaac Lab: BVH playback with both presets,
+`scripts/run_e2e.sh` runs the full pipeline in Isaac Lab: BVH playback with all three presets,
 every view mode and both robots, live mode fed by the fake stream with `--record`, and
 replay of those recordings. Each scenario must reach `--max_frames`, exit cleanly, log no
 traceback, crash or retarget error, and keep its articulations where they are written: the

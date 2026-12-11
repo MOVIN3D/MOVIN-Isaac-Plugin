@@ -28,6 +28,9 @@ Usage:
     # Live mocap from MOVIN Studio
     python examples/mocap_to_isaaclab.py --mode live --port 11235
 
+    # Live mocap using the V4 character
+    python examples/mocap_to_isaaclab.py --mode live --preset movinman_v4 --view_mode mesh_skeleton
+
     # Live mocap with mesh overlay and Isaac world-forward (+X) facing
     python examples/mocap_to_isaaclab.py --mode live --port 11235 --view_mode mesh_skeleton --forward_mode isaac_world
 
@@ -106,8 +109,8 @@ parser.add_argument("--debug", action="store_true",
 parser.add_argument("--print_joints", action="store_true",
                     help="Print joint names and ordering at startup, then exit")
 parser.add_argument("--preset", type=str, default="auto",
-                    choices=["auto", "movinman", "movinman_v3"],
-                    help="Skeleton preset: 'auto' detects from the data source (default: auto)")
+                    choices=["auto", "movinman", "movinman_v3", "movinman_v4"],
+                    help="Auto selects V3 for the shared V3/V4 layout. Select V4 explicitly.")
 parser.add_argument("--max_frames", type=int, default=None,
                     help="Exit the main loop cleanly after N frames (for headless testing)")
 parser.add_argument(
@@ -191,14 +194,11 @@ for p in (PROJECT_ROOT, SDK_ROOT):
         sys.path.insert(0, p)
 
 from movin_sdk_python.utils.isaac_lab_utils import (
-    process_movin_bones_for_isaaclab,
     build_dof_reorder_map,
     FORWARD_MODE_CHOICES,
-    SKELETON_BODY_NAMES,
-    SKELETON_JOINT_BONES,
     DEFAULT_HIPS_HEIGHT,
 )
-from movin_sdk_python.utils.movinman_mesh_utils import MOVINMeshModel
+from movin_sdk_python.utils.movinman_mesh_utils import MOVINMeshModel, extract_movin_local_quats_yup
 from movin_sdk_python.utils.skeleton_presets import (
     get_preset,
     detect_preset_from_bone_names,
@@ -210,9 +210,9 @@ from bvh_utils import (
     load_bvh_file,
     detect_bvh_scale,
     bvh_rest_bones,
-    process_bvh_frame_for_isaaclab,
     extract_bvh_local_quats_yup,
 )
+from character_pose import actor_rest_quats, physx_pose_from_yup
 from robot_pose import robot_root_pose
 from skeleton_assets import prepare_skeleton_asset, proportions_key
 
@@ -743,7 +743,7 @@ def main():
         detected = detect_preset_from_bone_names(bvh_data.bones)
         if explicit_preset:
             preset = get_preset(args.preset)
-            if preset.name != detected.name:
+            if preset.body_names != detected.body_names:
                 print(f"[WARN] --preset {preset.name} but BVH detected as "
                       f"{detected.name}; using {preset.name}")
         else:
@@ -1088,9 +1088,11 @@ def main():
     last_root_pos = np.array([0.0, 0.0, preset.default_hips_height])
     last_root_quat = np.array([1.0, 0.0, 0.0, 0.0])
     last_dof_values = np.zeros(num_dofs)
-    last_mesh_bones = None             # live/replay mesh source
-    last_mesh_local_quats_yup = None   # bvh mesh source
-    last_mesh_root_pos_yup = None
+    rest_quats = actor_rest_quats(preset) if not skip_movin_character else None
+    fallback_height = preset.default_hips_height if rest_quats is not None else DEFAULT_HIPS_HEIGHT
+    # Show the V4 Studio rest pose while waiting for the first packet.
+    local_quats_yup = rest_quats
+    root_pos_yup = np.array([0.0, fallback_height, 0.0])
     last_robot_root_pos = np.array([0.0, 0.0, 0.8])
     last_frame_bones = None
     has_first_frame = False
@@ -1133,32 +1135,23 @@ def main():
             if args.mode in ("live", "replay"):
                 frame = receiver.get_latest_frame()
                 if frame is not None:
-                    if not mesh_only and not skip_movin_character:
-                        root_pos, root_quat, dof_values = process_movin_bones_for_isaaclab(
-                            frame["bones"],
-                            skeleton_bone_names=preset.joint_bones,
-                            forward_mode=args.forward_mode,
+                    if not skip_movin_character:
+                        local_quats_yup, root_pos_yup = extract_movin_local_quats_yup(
+                            frame["bones"], preset.body_names, rest_quats=rest_quats,
+                            default_hips_height=fallback_height,
                         )
-                        last_root_pos = root_pos
-                        last_root_quat = root_quat
-                        last_dof_values = dof_values
-
-                    if mesh_enabled:
-                        last_mesh_bones = frame["bones"]
-                        if mesh_only:
-                            # Root only (no joints), with the forward mode applied,
-                            # for the camera to follow.
-                            last_root_pos, _, _ = process_movin_bones_for_isaaclab(
-                                frame["bones"],
-                                skeleton_bone_names=(),
-                                forward_mode=args.forward_mode,
-                            )
 
                     if fitted_proportions is not None:
                         key = proportions_key(frame["bones"], preset.body_names)
                         if key != seen_proportions:
                             seen_proportions = key
-                            if key != fitted_proportions:
+                            if mesh_fit:
+                                try:
+                                    mesh_model.fit_to_bones(frame["bones"])
+                                except ValueError as exc:
+                                    print(f"[WARN] Mesh refit failed, keeping the current proportions: {exc}")
+                                    mesh_fit = False
+                            if key != fitted_proportions and (skeleton_fitted or mesh_fit):
                                 notes = []
                                 if skeleton_fitted:
                                     notes.append("the skeleton keeps the proportions it was "
@@ -1183,40 +1176,24 @@ def main():
                 target_frame = playback_start_frame + int(elapsed * control_fps)
                 bvh_frame_idx = target_frame % num_frames
 
-                frame_quats = bvh_data.quats[bvh_frame_idx]
-                frame_pos = bvh_data.pos[bvh_frame_idx]
-
-                if not mesh_only:
-                    root_pos, root_quat, dof_values = process_bvh_frame_for_isaaclab(
-                        frame_quats, frame_pos, bvh_data.bones,
-                        skeleton_bone_names=preset.joint_bones,
-                        forward_mode=args.forward_mode,
+                if not skip_movin_character:
+                    local_quats_yup, root_pos_yup = extract_bvh_local_quats_yup(
+                        bvh_data.quats[bvh_frame_idx], bvh_data.pos[bvh_frame_idx],
+                        bvh_data.bones, preset.body_names, rest_quats=rest_quats,
                     )
-                    root_pos = root_pos * bvh_scale
-                    last_root_pos = root_pos
-                    last_root_quat = root_quat
-                    last_dof_values = dof_values
-
-                if mesh_enabled:
-                    mesh_quats, mesh_root = extract_bvh_local_quats_yup(
-                        frame_quats, frame_pos, bvh_data.bones,
-                        skeleton_body_names=preset.body_names,
-                    )
-                    last_mesh_local_quats_yup = mesh_quats
-                    last_mesh_root_pos_yup = mesh_root * bvh_scale
-                    if mesh_only:
-                        # Root only, with the forward mode applied, for the camera.
-                        root_pos, _, _ = process_bvh_frame_for_isaaclab(
-                            frame_quats, frame_pos, bvh_data.bones,
-                            skeleton_bone_names=(),
-                            forward_mode=args.forward_mode,
-                        )
-                        last_root_pos = root_pos * bvh_scale
+                    root_pos_yup *= bvh_scale
 
                 has_first_frame = True
 
+            if local_quats_yup is not None:
+                # Mesh-only mode needs just the root for the camera.
+                joint_pose = local_quats_yup[:1] if mesh_only else local_quats_yup
+                last_root_pos, last_root_quat, last_dof_values = physx_pose_from_yup(
+                    joint_pose, root_pos_yup, args.forward_mode
+                )
+
             # ---- Write state to articulation ----
-            if has_first_frame and articulation is not None:
+            if articulation is not None and (has_first_frame or rest_quats is not None):
                 if dof_reordered is not None:
                     dof_reordered[:] = 0.0
                     dof_reordered[reorder_map] = last_dof_values
@@ -1296,29 +1273,13 @@ def main():
                         print(f"[WARN] Retarget error: {exc}")
 
             # ---- Mesh overlay update ----
-            if mesh_enabled and mesh_model is not None and mesh_overlay is not None:
-                vertices = None
-                if last_mesh_bones is not None:
-                    # pose_from_bones refits only when the streamed offsets change.
-                    try:
-                        vertices = mesh_model.pose_from_bones(
-                            last_mesh_bones, forward_mode=args.forward_mode, fit=mesh_fit
-                        )
-                    except ValueError as exc:
-                        print(f"[WARN] Mesh refit failed, keeping the current proportions: {exc}")
-                        mesh_fit = False
-                        vertices = mesh_model.pose_from_bones(
-                            last_mesh_bones, forward_mode=args.forward_mode, fit=False
-                        )
-                elif last_mesh_local_quats_yup is not None and last_mesh_root_pos_yup is not None:
-                    vertices = mesh_model.pose_vertices(
-                        last_mesh_local_quats_yup,
-                        last_mesh_root_pos_yup,
-                        forward_mode=args.forward_mode,
-                    )
-                if vertices is not None:
-                    mesh_overlay.update_vertices(vertices)
-                    mesh_overlay.set_visible(mesh_user_visible)
+            if mesh_overlay is not None and local_quats_yup is not None:
+                vertices = mesh_model.pose_vertices(
+                    local_quats_yup, root_pos_yup, forward_mode=args.forward_mode
+                )
+                mesh_overlay.update_vertices(vertices)
+                mesh_overlay.set_visible(mesh_user_visible)
+            local_quats_yup = None  # The articulation and overlay hold this pose between samples.
 
             # ---- Step + render ----
             sim.step()

@@ -4,8 +4,7 @@ MOVIN-SDK-Python a8c012a ("refactor: center SDK on mocap receive and
 recording") removed every BVH code path from the SDK (``utils/bvh_loader.py``,
 ``process_bvh_frame_for_isaaclab``, ``extract_bvh_local_quats_yup``,
 ``Retargeter.load_bvh`` and the euler->quat helpers in ``quat_utils``).
-The plugin's ``--mode bvh`` still needs them, so they live here now.  The code
-is the SDK's former implementation, unchanged apart from imports.
+The plugin's ``--mode bvh`` still needs them, so they live here now.
 ``bvh_rest_bones`` is the plugin's own addition: it feeds a BVH's offsets to
 the SDK's body-proportion fitting; ``load_bvh_file`` also takes the unit
 scale (``detect_bvh_scale``, moved here from the example) so centimeter BVHs
@@ -25,11 +24,12 @@ from movin_sdk_python.utils.quat_utils import (
 from movin_sdk_python.utils.isaac_lab_utils import (
     SKELETON_BODY_NAMES,
     SKELETON_JOINT_BONES,
-    _apply_forward_mode_to_root,
-    quat_to_exp_map,
-    yup_to_zup_quat,
-    yup_to_zup_vec,
 )
+
+if __package__:
+    from .character_pose import physx_pose_from_yup
+else:
+    from character_pose import physx_pose_from_yup
 
 
 # ---------------------------------------------------------------------------
@@ -276,34 +276,22 @@ def process_bvh_frame_for_isaaclab(
     if skeleton_bone_names is None:
         skeleton_bone_names = SKELETON_JOINT_BONES
 
-    bvh_name_to_idx = {name: i for i, name in enumerate(bone_names)}
-
-    root_pos_zup = yup_to_zup_vec(positions[0])
-    root_quat_zup = yup_to_zup_quat(quats[0])
-    root_pos_zup, root_quat_zup = _apply_forward_mode_to_root(
-        root_pos_zup, root_quat_zup, forward_mode
+    local_quats, root_pos = extract_bvh_local_quats_yup(
+        quats, positions, bone_names, ("Hips", *skeleton_bone_names)
     )
-
-    num_joints = len(skeleton_bone_names)
-    dof_array = np.zeros(num_joints * 3)
-    for i, bone_name in enumerate(skeleton_bone_names):
-        bvh_idx = bvh_name_to_idx.get(bone_name)
-        if bvh_idx is None:
-            continue
-        q_zup = yup_to_zup_quat(quats[bvh_idx])
-        dof_array[i * 3: i * 3 + 3] = quat_to_exp_map(q_zup)
-
-    return root_pos_zup, root_quat_zup, dof_array
+    return physx_pose_from_yup(local_quats, root_pos, forward_mode)
 
 
-def extract_bvh_local_quats_yup(quats, positions, bone_names, skeleton_body_names=None):
-    """(B, 4) local wxyz quats + (3,) root pos (Y-up, unscaled) for the mesh LBS path."""
+def extract_bvh_local_quats_yup(quats, positions, bone_names, skeleton_body_names=None, *, rest_quats=None):
+    """Local wxyz and unscaled root in Y-up. Missing bones keep their actor rest rotations."""
     if skeleton_body_names is None:
         skeleton_body_names = SKELETON_BODY_NAMES
 
     bvh_name_to_idx = {name: i for i, name in enumerate(bone_names)}
     local_quats = np.zeros((len(skeleton_body_names), 4), dtype=np.float64)
     local_quats[:, 0] = 1.0
+    if rest_quats is not None:
+        local_quats[:] = rest_quats
     root_pos_yup = np.array(positions[0], dtype=np.float64)
     local_quats[0] = quats[0]
     for i, name in enumerate(skeleton_body_names[1:], start=1):

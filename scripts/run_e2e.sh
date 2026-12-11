@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end test of examples/mocap_to_isaaclab.py in Isaac Lab.
 #
-# Runs every input mode (bvh, live, replay) with both skeleton presets, all view
+# Runs every input mode (bvh, live, replay) with the legacy, V3 and V4 presets, all view
 # modes and both robots. Live mode is fed by scripts/fake_movin_studio.py, its
 # --record output is then replayed, so no MOVIN Studio or mocap rig is needed.
 # A scenario passes when the app reaches --max_frames, exits with status 0,
@@ -81,6 +81,7 @@ run() {  # name, bvh to stream (or -), max_frames, args...
   else
     grep -q "Reached --max_frames" "$log" || status=FAIL
   fi
+  if [[ "$name" == *v4* && "$preset" != movinman_v4 ]]; then status=FAIL; fi
   [[ $status == FAIL ]] && failures=$((failures + 1))
   printf "%-4s %-30s rc=%-3s %4ss  preset=%-12s fps=%-6s ik_err=%-7s drift_mm/deg=%s\n" \
     "$status" "$name" "$rc" "$secs" "${preset:--}" "${fps:--}" "${ik:--}" "${drift:--}" | tee -a "$OUT/summary.txt"
@@ -89,6 +90,11 @@ run() {  # name, bvh to stream (or -), max_frames, args...
 V3=data/test_V3.bvh
 LEGACY=data/Locomotion.bvh
 
+# V3/V4 share a layout. Drive both from the same clip with explicit V4 selection.
+run bvh_v4_mesh_skeleton          -   300 --mode bvh --bvh_file "$V3" --preset movinman_v4 --view_mode mesh_skeleton
+run live_v4_reference_idle        -    30 --mode live --port "$PORT" --preset movinman_v4 --view_mode mesh_skeleton --no_fit
+run live_v4_mesh_skeleton_record  "$V3" 600 --mode live --port "$PORT" --preset movinman_v4 --view_mode mesh_skeleton --record "$REC/live_v4.pkl"
+run replay_v4_mesh_skeleton_g1    -   300 --mode replay --recording "$REC/live_v4.pkl" --preset movinman_v4 --view_mode mesh_skeleton --robot unitree_g1
 # BVH playback
 run bvh_v3_skeleton               -   300 --mode bvh --bvh_file $V3
 run bvh_v3_mesh_skeleton_g1       -   300 --mode bvh --bvh_file $V3 --view_mode mesh_skeleton --robot unitree_g1

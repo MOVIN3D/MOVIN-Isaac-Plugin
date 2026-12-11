@@ -4,7 +4,7 @@ The skeleton and mesh assets ship with MOVIN-SDK-Python
 (``SkeletonPreset.mjcf_path`` / ``mesh_npz_path``) in the reference
 character's proportions.  By default the example fits them to the actor:
 the MJCF through ``fit_skeleton_mjcf`` (this module), the mesh through
-``MOVINMeshModel.fit_to_bones`` / ``pose_from_bones`` (in the example).
+``MOVINMeshModel.fit_to_bones`` (in the example).
 
 Isaac Lab needs the MJCF converted to USD, which is slow, so conversions are
 cached under ``data/usd_output/skeletons/``, one directory per MJCF content:
